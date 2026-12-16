@@ -1,0 +1,9 @@
+{
+  "name": "NEXORA",
+  "short_name": "NEXORA",
+  "description": "A modern place to connect and chat.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#080d18",
+  "theme_color": "#080d18"
+}
