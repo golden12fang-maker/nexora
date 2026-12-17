@@ -97,3 +97,5 @@ button{cursor:pointer}
 
 .pinned-panel{display:flex;flex-direction:column;gap:5px;padding:10px 12px;margin:7px 14px;border:1px solid #516389;border-radius:11px;background:#1b2941;color:#e7edff}.pinned-panel strong{font-size:12px}.pinned-panel button{padding:7px 9px;border:1px solid #394d6d;border-radius:8px;background:#111e32;color:#cdd9fb;text-align:left;font-size:11px;cursor:pointer}.pinned-panel small{color:#aab8d2;font-size:11px}
 .notification-button+.notification-button{margin-top:6px}
+
+@media(max-width:650px){.messenger.mobile-list-open .chat-panel{display:none}.messenger.mobile-chat-open .message-sidebar{display:none}.messenger.mobile-chat-open .chat-panel{display:flex;width:100%;min-width:0}.messenger.mobile-chat-open .chat-panel .back-button{display:inline-flex}.chat-header{gap:8px}.chat-header .chat-heading{min-width:0;flex:1}}
