@@ -36,7 +36,22 @@ using (sender_id = auth.uid() or receiver_id = auth.uid());
 drop policy if exists "NEXORA users send contact requests" on public.nexora_contact_requests;
 create policy "NEXORA users send contact requests"
 on public.nexora_contact_requests for insert to authenticated
-with check (sender_id = auth.uid() and receiver_id <> auth.uid() and status = 'pending');
+with check (
+  sender_id = auth.uid()
+  and receiver_id <> auth.uid()
+  and status = 'pending'
+  and not exists (
+    select 1
+    from public.user_blocks b
+    where (b.blocker_id = auth.uid() and b.blocked_id = receiver_id)
+       or (b.blocker_id = receiver_id and b.blocked_id = auth.uid())
+  )
+  and not exists (
+    select 1 from public.nexora_contacts f
+    where f.user_a = least(auth.uid(), receiver_id)
+      and f.user_b = greatest(auth.uid(), receiver_id)
+  )
+);
 
 drop policy if exists "NEXORA users read own contacts" on public.nexora_contacts;
 create policy "NEXORA users read own contacts"
