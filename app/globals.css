@@ -53,3 +53,5 @@ button{cursor:pointer}
 .edited-label{display:block;text-align:right;font-size:10px;color:#d5dcff;opacity:.8;margin-top:2px}
 
 .online-label{color:#70d6a0;font-weight:700}.chat-header small:has(+ .online-label){color:#70d6a0}
+
+.message-sender{display:block;font-size:11px;font-weight:800;color:#aebdff;margin-bottom:6px}
