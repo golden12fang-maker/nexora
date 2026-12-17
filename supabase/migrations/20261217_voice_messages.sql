@@ -15,21 +15,28 @@ set public = false,
     allowed_mime_types = excluded.allowed_mime_types;
 
 -- Permit the voice message value while preserving common future attachment kinds.
-do $$
+do $
 declare
+  message_type_attnum smallint;
   check_constraint record;
 begin
+  select attnum into message_type_attnum
+  from pg_attribute
+  where attrelid = 'public.messages'::regclass
+    and attname = 'message_type'
+    and not attisdropped;
+
   for check_constraint in
     select conname
     from pg_constraint
     where conrelid = 'public.messages'::regclass
       and contype = 'c'
-      and pg_get_constraintdef(oid) ilike '%message_type%'
+      and message_type_attnum = any(conkey)
   loop
     execute format('alter table public.messages drop constraint %I', check_constraint.conname);
   end loop;
 end
-$$;
+$;
 
 alter table public.messages
   add constraint messages_message_type_check
