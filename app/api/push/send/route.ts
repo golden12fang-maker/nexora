@@ -14,7 +14,7 @@ const webpush = require("web-push") as {
 function respond(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 }
 
@@ -31,6 +31,8 @@ export async function POST(request: Request) {
   if (!vapidPublic || !vapidPrivate || !vapidSubject) {
     return respond({ error: "Push delivery is not configured on the server." }, 503);
   }
+  const contentLength = Number(request.headers.get("content-length") ?? 0);
+  if (contentLength > 4096) return respond({ error: "Request is too large." }, 413);
 
   let body: { conversationId?: string; messageId?: string };
   try {
@@ -51,39 +53,83 @@ export async function POST(request: Request) {
 
   const { data: message, error: messageError } = await supabase
     .from("messages")
-    .select("id,sender_id,message_type")
+    .select("id,sender_id,message_type,created_at,deleted_at")
     .eq("id", body.messageId)
     .eq("conversation_id", body.conversationId)
     .maybeSingle();
   if (messageError || !message || message.sender_id !== authData.user.id) {
     return respond({ error: "Message not found or not owned by sender." }, 403);
   }
+  if (message.deleted_at) return respond({ error: "Deleted messages cannot trigger notifications." }, 410);
+  const createdAt = Date.parse(message.created_at);
+  if (!Number.isFinite(createdAt) || createdAt > Date.now() + 60_000 || Date.now() - createdAt > 2 * 60_000) {
+    return respond({ error: "Only recently created messages can trigger notifications." }, 410);
+  }
 
-  const { data: membership } = await supabase
+  const { data: membership, error: membershipError } = await supabase
     .from("conversation_participants")
     .select("user_id")
     .eq("conversation_id", body.conversationId)
     .eq("user_id", authData.user.id)
     .maybeSingle();
+  if (membershipError) return respond({ error: "Could not verify conversation membership." }, 500);
   if (!membership) return respond({ error: "Not a conversation member." }, 403);
 
-  const [{ data: members }, { data: conversation }] = await Promise.all([
-    supabase.from("conversation_participants").select("user_id").eq("conversation_id", body.conversationId),
-    supabase.from("conversations").select("title").eq("id", body.conversationId).maybeSingle(),
-  ]);
-  const recipients = [...new Set((members ?? []).map((row) => row.user_id))]
+  const [{ data: members, error: membersError }, { data: conversation, error: conversationError }] =
+    await Promise.all([
+      supabase.from("conversation_participants").select("user_id").eq("conversation_id", body.conversationId),
+      supabase.from("conversations").select("title,type").eq("id", body.conversationId).maybeSingle(),
+    ]);
+  if (membersError || conversationError || !conversation) {
+    return respond({ error: "Could not load conversation recipients." }, 500);
+  }
+  let recipients = [...new Set((members ?? []).map((row) => row.user_id))]
     .filter((id) => id !== authData.user.id);
+  if (!recipients.length) return respond({ sent: 0 });
+
+  if (conversation.type === "direct") {
+    const { data: blocks, error: blockError } = await supabase
+      .from("user_blocks")
+      .select("blocker_id,blocked_id")
+      .or("blocker_id.eq." + authData.user.id + ",blocked_id.eq." + authData.user.id);
+    if (blockError) return respond({ error: "Could not verify contact block settings." }, 500);
+    const blocked = new Set((blocks ?? []).map((row) =>
+      row.blocker_id === authData.user.id ? row.blocked_id : row.blocker_id,
+    ));
+    recipients = recipients.filter((id) => !blocked.has(id));
+  }
   if (!recipients.length) return respond({ sent: 0 });
 
   const { data: subscriptions, error: subscriptionError } = await supabase
     .from("push_subscriptions")
-    .select("id,subscription")
+    .select("id,user_id,subscription")
     .in("user_id", recipients);
-  if (subscriptionError) return respond({ error: subscriptionError.message }, 500);
+  if (subscriptionError) return respond({ error: "Could not load push subscriptions." }, 500);
+  const activeSubscriptions = subscriptions ?? [];
+  const subscribedUsers = [...new Set(activeSubscriptions.map((row) => row.user_id))];
+  if (!subscribedUsers.length) return respond({ sent: 0 });
 
-  webpush.setVapidDetails(vapidSubject, vapidPublic, vapidPrivate);
-  const title = conversation?.title || "NEXORA";
-  const notificationBody = message.message_type === "voice" ? "You received a voice message." : "You received a new message.";
+  // Atomic unique claims make repeated or concurrent requests idempotent per recipient.
+  const { data: claims, error: claimError } = await supabase
+    .from("push_delivery_claims")
+    .upsert(
+      subscribedUsers.map((user_id) => ({ message_id: body.messageId, user_id })),
+      { onConflict: "message_id,user_id", ignoreDuplicates: true },
+    )
+    .select("user_id");
+  if (claimError) return respond({ error: "Could not reserve notification delivery." }, 500);
+  const newlyClaimed = new Set((claims ?? []).map((row) => row.user_id));
+  if (!newlyClaimed.size) return respond({ sent: 0, alreadySent: true });
+
+  try {
+    webpush.setVapidDetails(vapidSubject, vapidPublic, vapidPrivate);
+  } catch {
+    return respond({ error: "VAPID configuration is invalid." }, 503);
+  }
+  const title = conversation.title || "NEXORA";
+  const notificationBody = message.message_type === "voice"
+    ? "You received a voice message."
+    : "You received a new message.";
   const payload = JSON.stringify({
     title,
     body: notificationBody,
@@ -92,16 +138,18 @@ export async function POST(request: Request) {
   });
 
   let sent = 0;
-  await Promise.all((subscriptions ?? []).map(async (row) => {
+  let failed = 0;
+  await Promise.all(activeSubscriptions.filter((row) => newlyClaimed.has(row.user_id)).map(async (row) => {
     try {
       await webpush.sendNotification(row.subscription, payload, { TTL: 60, urgency: "high" });
       sent += 1;
     } catch (error) {
+      failed += 1;
       const statusCode = (error as { statusCode?: number }).statusCode;
       if (statusCode === 404 || statusCode === 410) {
         await supabase.from("push_subscriptions").delete().eq("id", row.id);
       }
     }
   }));
-  return respond({ sent });
+  return respond({ sent, failed });
 }
