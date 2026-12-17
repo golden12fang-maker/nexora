@@ -43,6 +43,10 @@ export async function POST(request: Request) {
     return respond({ error: "Invalid push subscription." }, 400);
   }
 
+  const existing = await context.supabase.from("push_subscriptions").select("user_id").eq("endpoint", body.endpoint).maybeSingle();
+  if (existing.error) return respond({ error: existing.error.message }, 500);
+  if (existing.data && existing.data.user_id !== context.user.id) return respond({ error: "This push endpoint is already registered to another account." }, 409);
+
   const { error } = await context.supabase.from("push_subscriptions").upsert(
     {
       user_id: context.user.id,
