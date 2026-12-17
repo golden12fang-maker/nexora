@@ -127,11 +127,20 @@ on realtime.messages for select to authenticated
 using (
   exists (
     select 1
-    from public.conversation_participants cp
-    join public.conversations c on c.id = cp.conversation_id
-    where cp.user_id = auth.uid()
+    from public.conversation_participants own_member
+    join public.conversations c on c.id = own_member.conversation_id
+    where own_member.user_id = auth.uid()
+      and own_member.conversation_id::text = split_part(realtime.topic(), ':', 2)
       and c.type = 'direct'
-      and cp.conversation_id::text = split_part(realtime.topic(), ':', 2)
+      and not exists (
+        select 1
+        from public.conversation_participants other_member
+        join public.user_blocks b
+          on (b.blocker_id = auth.uid() and b.blocked_id = other_member.user_id)
+          or (b.blocker_id = other_member.user_id and b.blocked_id = auth.uid())
+        where other_member.conversation_id = own_member.conversation_id
+          and other_member.user_id <> auth.uid()
+      )
   )
 );
 
@@ -141,15 +150,22 @@ on realtime.messages for insert to authenticated
 with check (
   exists (
     select 1
-    from public.conversation_participants cp
-    join public.conversations c on c.id = cp.conversation_id
-    where cp.user_id = auth.uid()
+    from public.conversation_participants own_member
+    join public.conversations c on c.id = own_member.conversation_id
+    where own_member.user_id = auth.uid()
+      and own_member.conversation_id::text = split_part(realtime.topic(), ':', 2)
       and c.type = 'direct'
-      and cp.conversation_id::text = split_part(realtime.topic(), ':', 2)
+      and not exists (
+        select 1
+        from public.conversation_participants other_member
+        join public.user_blocks b
+          on (b.blocker_id = auth.uid() and b.blocked_id = other_member.user_id)
+          or (b.blocker_id = other_member.user_id and b.blocked_id = auth.uid())
+        where other_member.conversation_id = own_member.conversation_id
+          and other_member.user_id <> auth.uid()
+      )
   )
 );
-
-
 
 -- ============================================================
 -- supabase/migrations/20261217_public_channels.sql
