@@ -94,3 +94,5 @@ button{cursor:pointer}
 @media(max-width:520px){.person-result{gap:4px}.friend-add{padding:6px;font-size:10px}.friend-request-row{flex-wrap:wrap}}
 
 .group-member-panel{display:flex;flex-direction:column;gap:5px;padding:10px 15px;margin:7px 14px;border:1px solid #344764;border-radius:12px;background:#101b2d;color:#e2eaff}.group-member-panel>strong{font-size:12px;margin-bottom:3px}.group-member-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 3px;border-top:1px solid #253650;font-size:12px}.group-member-row button{border:1px solid #6a4055;border-radius:8px;background:#382233;color:#ffc5d5;padding:5px 8px;font-size:10px;font-weight:700}.group-member-row span{overflow:hidden;text-overflow:ellipsis}
+
+.pinned-panel{display:flex;flex-direction:column;gap:5px;padding:10px 12px;margin:7px 14px;border:1px solid #516389;border-radius:11px;background:#1b2941;color:#e7edff}.pinned-panel strong{font-size:12px}.pinned-panel button{padding:7px 9px;border:1px solid #394d6d;border-radius:8px;background:#111e32;color:#cdd9fb;text-align:left;font-size:11px;cursor:pointer}.pinned-panel small{color:#aab8d2;font-size:11px}
