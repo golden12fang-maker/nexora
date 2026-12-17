@@ -57,21 +57,28 @@ set public = false,
     allowed_mime_types = excluded.allowed_mime_types;
 
 -- Permit the voice message value while preserving common future attachment kinds.
-do $$
+do $
 declare
+  message_type_attnum smallint;
   check_constraint record;
 begin
+  select attnum into message_type_attnum
+  from pg_attribute
+  where attrelid = 'public.messages'::regclass
+    and attname = 'message_type'
+    and not attisdropped;
+
   for check_constraint in
     select conname
     from pg_constraint
     where conrelid = 'public.messages'::regclass
       and contype = 'c'
-      and pg_get_constraintdef(oid) ilike '%message_type%'
+      and message_type_attnum = any(conkey)
   loop
     execute format('alter table public.messages drop constraint %I', check_constraint.conname);
   end loop;
 end
-$$;
+$;
 
 alter table public.messages
   add constraint messages_message_type_check
@@ -156,21 +163,28 @@ alter table public.conversations
   add column if not exists is_public boolean not null default false,
   add column if not exists channel_username text;
 
-do $$
+do $
 declare
+  type_attnum smallint;
   check_constraint record;
 begin
+  select attnum into type_attnum
+  from pg_attribute
+  where attrelid = 'public.conversations'::regclass
+    and attname = 'type'
+    and not attisdropped;
+
   for check_constraint in
     select conname
     from pg_constraint
     where conrelid = 'public.conversations'::regclass
       and contype = 'c'
-      and pg_get_constraintdef(oid) ilike '%type%'
+      and type_attnum = any(conkey)
   loop
     execute format('alter table public.conversations drop constraint %I', check_constraint.conname);
   end loop;
 end
-$$;
+$;
 
 alter table public.conversations
   add constraint conversations_type_check
@@ -234,6 +248,18 @@ with check (
     where cp.conversation_id = messages.conversation_id
       and cp.user_id = auth.uid()
       and (c.type <> 'channel' or c.created_by = auth.uid())
+      and (
+        c.type <> 'direct'
+        or not exists (
+          select 1
+          from public.conversation_participants other_member
+          join public.user_blocks b
+            on (b.blocker_id = auth.uid() and b.blocked_id = other_member.user_id)
+            or (b.blocker_id = other_member.user_id and b.blocked_id = auth.uid())
+          where other_member.conversation_id = cp.conversation_id
+            and other_member.user_id <> auth.uid()
+        )
+      )
   )
 );
 
@@ -338,7 +364,22 @@ using (sender_id = auth.uid() or receiver_id = auth.uid());
 drop policy if exists "NEXORA users send contact requests" on public.nexora_contact_requests;
 create policy "NEXORA users send contact requests"
 on public.nexora_contact_requests for insert to authenticated
-with check (sender_id = auth.uid() and receiver_id <> auth.uid() and status = 'pending');
+with check (
+  sender_id = auth.uid()
+  and receiver_id <> auth.uid()
+  and status = 'pending'
+  and not exists (
+    select 1
+    from public.user_blocks b
+    where (b.blocker_id = auth.uid() and b.blocked_id = receiver_id)
+       or (b.blocker_id = receiver_id and b.blocked_id = auth.uid())
+  )
+  and not exists (
+    select 1 from public.nexora_contacts f
+    where f.user_a = least(auth.uid(), receiver_id)
+      and f.user_b = greatest(auth.uid(), receiver_id)
+  )
+);
 
 drop policy if exists "NEXORA users read own contacts" on public.nexora_contacts;
 create policy "NEXORA users read own contacts"
@@ -701,42 +742,3 @@ drop trigger if exists nexora_guard_message_update on public.messages;
 create trigger nexora_guard_message_update
 before update on public.messages
 for each row execute function public.nexora_guard_message_update();
-
-
-
--- ============================================================
--- supabase/migrations/20261217_private_call_signaling.sql
--- ============================================================
-
--- NEXORA one-to-one WebRTC signaling over private Supabase Realtime Broadcast.
--- Run in Supabase SQL Editor. Only participants in a direct conversation may
--- join its private signaling topic or publish/receive offer, answer and ICE data.
-
-drop policy if exists "NEXORA direct-chat members subscribe to call signals" on realtime.messages;
-create policy "NEXORA direct-chat members subscribe to call signals"
-on realtime.messages for select to authenticated
-using (
-  exists (
-    select 1
-    from public.conversation_participants cp
-    join public.conversations c on c.id = cp.conversation_id
-    where cp.user_id = auth.uid()
-      and c.type = 'direct'
-      and cp.conversation_id::text = split_part(realtime.topic(), ':', 2)
-  )
-);
-
-drop policy if exists "NEXORA direct-chat members publish call signals" on realtime.messages;
-create policy "NEXORA direct-chat members publish call signals"
-on realtime.messages for insert to authenticated
-with check (
-  exists (
-    select 1
-    from public.conversation_participants cp
-    join public.conversations c on c.id = cp.conversation_id
-    where cp.user_id = auth.uid()
-      and c.type = 'direct'
-      and cp.conversation_id::text = split_part(realtime.topic(), ':', 2)
-  )
-);
-
