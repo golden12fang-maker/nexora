@@ -1,0 +1,296 @@
+-- NEXORA ADVANCED FEATURES DATABASE SETUP
+-- Run this entire file once in Supabase Dashboard > SQL Editor > New query.
+-- It provisions message reactions, private voice/media storage, call signaling,
+-- public broadcast channels, and server-managed push subscriptions.
+-- This aggregate includes the individual migration files in dependency order.
+-- Keep the individual files under supabase/migrations for source history.
+
+
+
+-- ============================================================
+-- supabase/migrations/20261217_message_reactions.sql
+-- ============================================================
+
+-- NEXORA advanced messaging foundation
+-- Run this migration in Supabase SQL Editor before enabling reactions, media, calls, or channels.
+create table if not exists public.message_reactions (
+  id uuid primary key default gen_random_uuid(),
+  message_id uuid not null references public.messages(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  emoji text not null check (emoji in ('❤️','😂','👍','😮','😢','🔥')),
+  created_at timestamptz not null default now(),
+  unique (message_id, user_id, emoji)
+);
+create index if not exists message_reactions_message_id_idx on public.message_reactions(message_id);
+alter table public.message_reactions enable row level security;
+drop policy if exists "Members can read message reactions" on public.message_reactions;
+create policy "Members can read message reactions" on public.message_reactions for select to authenticated using (
+  exists (select 1 from public.messages m join public.conversation_participants cp on cp.conversation_id=m.conversation_id where m.id=message_id and cp.user_id=auth.uid())
+);
+drop policy if exists "Users can add own reactions to member messages" on public.message_reactions;
+create policy "Users can add own reactions to member messages" on public.message_reactions for insert to authenticated with check (
+  user_id=auth.uid() and exists (select 1 from public.messages m join public.conversation_participants cp on cp.conversation_id=m.conversation_id where m.id=message_id and cp.user_id=auth.uid())
+);
+drop policy if exists "Users can remove own reactions" on public.message_reactions;
+create policy "Users can remove own reactions" on public.message_reactions for delete to authenticated using (user_id=auth.uid());
+
+
+
+-- ============================================================
+-- supabase/migrations/20261217_voice_messages.sql
+-- ============================================================
+
+-- NEXORA voice messages: private object storage + conversation-scoped access.
+-- Apply this migration in the Supabase SQL Editor before using voice messages.
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'nexora-media',
+  'nexora-media',
+  false,
+  20971520,
+  array['audio/webm','audio/mp4','audio/ogg','audio/mpeg','audio/wav','audio/x-wav']
+)
+on conflict (id) do update
+set public = false,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
+-- Permit the voice message value while preserving common future attachment kinds.
+do $$
+declare
+  check_constraint record;
+begin
+  for check_constraint in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.messages'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%message_type%'
+  loop
+    execute format('alter table public.messages drop constraint %I', check_constraint.conname);
+  end loop;
+end
+$$;
+
+alter table public.messages
+  add constraint messages_message_type_check
+  check (message_type in ('text','voice','image','video','file'));
+
+drop policy if exists "NEXORA members upload voice media" on storage.objects;
+create policy "NEXORA members upload voice media"
+on storage.objects for insert to authenticated
+with check (
+  bucket_id = 'nexora-media'
+  and (storage.foldername(name))[2] = auth.uid()::text
+  and exists (
+    select 1
+    from public.conversation_participants cp
+    where cp.user_id = auth.uid()
+      and cp.conversation_id::text = (storage.foldername(name))[1]
+  )
+);
+
+drop policy if exists "NEXORA conversation members read voice media" on storage.objects;
+create policy "NEXORA conversation members read voice media"
+on storage.objects for select to authenticated
+using (
+  bucket_id = 'nexora-media'
+  and exists (
+    select 1
+    from public.conversation_participants cp
+    where cp.user_id = auth.uid()
+      and cp.conversation_id::text = (storage.foldername(name))[1]
+  )
+);
+
+
+
+-- ============================================================
+-- supabase/migrations/20261217_private_call_signaling.sql
+-- ============================================================
+
+-- NEXORA one-to-one WebRTC signaling over private Supabase Realtime Broadcast.
+-- Run in Supabase SQL Editor. Only participants in a direct conversation may
+-- join its private signaling topic or publish/receive offer, answer and ICE data.
+
+drop policy if exists "NEXORA direct-chat members subscribe to call signals" on realtime.messages;
+create policy "NEXORA direct-chat members subscribe to call signals"
+on realtime.messages for select to authenticated
+using (
+  exists (
+    select 1
+    from public.conversation_participants cp
+    join public.conversations c on c.id = cp.conversation_id
+    where cp.user_id = auth.uid()
+      and c.type = 'direct'
+      and cp.conversation_id::text = split_part(realtime.topic(), ':', 2)
+  )
+);
+
+drop policy if exists "NEXORA direct-chat members publish call signals" on realtime.messages;
+create policy "NEXORA direct-chat members publish call signals"
+on realtime.messages for insert to authenticated
+with check (
+  exists (
+    select 1
+    from public.conversation_participants cp
+    join public.conversations c on c.id = cp.conversation_id
+    where cp.user_id = auth.uid()
+      and c.type = 'direct'
+      and cp.conversation_id::text = split_part(realtime.topic(), ':', 2)
+  )
+);
+
+
+
+-- ============================================================
+-- supabase/migrations/20261217_public_channels.sql
+-- ============================================================
+
+-- NEXORA public/private broadcast channels.
+-- Apply in Supabase SQL Editor before creating or joining channels.
+
+alter table public.conversations
+  add column if not exists description text,
+  add column if not exists is_public boolean not null default false,
+  add column if not exists channel_username text;
+
+do $$
+declare
+  check_constraint record;
+begin
+  for check_constraint in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.conversations'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%type%'
+  loop
+    execute format('alter table public.conversations drop constraint %I', check_constraint.conname);
+  end loop;
+end
+$$;
+
+alter table public.conversations
+  add constraint conversations_type_check
+  check (type in ('direct','group','channel'));
+
+alter table public.conversations
+  drop constraint if exists conversations_channel_username_check;
+
+alter table public.conversations
+  add constraint conversations_channel_username_check
+  check (channel_username is null or channel_username ~ '^[a-z0-9_]{3,30}$');
+
+create unique index if not exists conversations_channel_username_unique
+  on public.conversations (lower(channel_username))
+  where channel_username is not null;
+
+drop policy if exists "NEXORA authenticated users discover public channels" on public.conversations;
+create policy "NEXORA authenticated users discover public channels"
+on public.conversations for select to authenticated
+using (type = 'channel' and is_public = true);
+
+drop policy if exists "NEXORA users join public channels" on public.conversation_participants;
+create policy "NEXORA users join public channels"
+on public.conversation_participants for insert to authenticated
+with check (
+  user_id = auth.uid()
+  and exists (
+    select 1
+    from public.conversations c
+    where c.id = conversation_id
+      and c.type = 'channel'
+      and c.is_public = true
+  )
+);
+
+-- Replace message INSERT policies so subscribers cannot publish into channels.
+do $$
+declare
+  insert_policy record;
+begin
+  for insert_policy in
+    select policyname
+    from pg_policies
+    where schemaname = 'public'
+      and tablename = 'messages'
+      and cmd = 'INSERT'
+  loop
+    execute format('drop policy %I on public.messages', insert_policy.policyname);
+  end loop;
+end
+$$;
+
+create policy "NEXORA conversation members send; channel owners publish"
+on public.messages for insert to authenticated
+with check (
+  sender_id = auth.uid()
+  and exists (
+    select 1
+    from public.conversation_participants cp
+    join public.conversations c on c.id = cp.conversation_id
+    where cp.conversation_id = messages.conversation_id
+      and cp.user_id = auth.uid()
+      and (c.type <> 'channel' or c.created_by = auth.uid())
+  )
+);
+
+
+
+-- ============================================================
+-- supabase/migrations/20261217_push_notifications.sql
+-- ============================================================
+
+-- Push endpoints and keys are only accessed by the server using the Supabase service-role key.
+-- Keep this table inaccessible through the browser's anon/authenticated database API.
+
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  endpoint text not null unique,
+  subscription jsonb not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists push_subscriptions_user_id_idx
+  on public.push_subscriptions(user_id);
+
+alter table public.push_subscriptions enable row level security;
+
+
+
+-- ============================================================
+-- supabase/migrations/20261217_media_attachments.sql
+-- ============================================================
+
+-- Expand the private NEXORA media bucket for image, video and document attachments.
+-- Run after 20261217_voice_messages.sql.
+
+update storage.buckets
+set public = false,
+    file_size_limit = 20971520,
+    allowed_mime_types = array[
+      'audio/webm','audio/mp4','audio/ogg','audio/mpeg','audio/wav','audio/x-wav',
+      'image/jpeg','image/png','image/webp',
+      'video/mp4','video/webm',
+      'application/pdf','application/zip','text/plain'
+    ]
+where id = 'nexora-media';
+
+drop policy if exists "NEXORA users delete their own conversation media" on storage.objects;
+create policy "NEXORA users delete their own conversation media"
+on storage.objects for delete to authenticated
+using (
+  bucket_id = 'nexora-media'
+  and (storage.foldername(name))[2] = auth.uid()::text
+  and exists (
+    select 1
+    from public.conversation_participants cp
+    where cp.user_id = auth.uid()
+      and cp.conversation_id::text = (storage.foldername(name))[1]
+  )
+);
+
