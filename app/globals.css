@@ -67,3 +67,5 @@ button{cursor:pointer}
 .deleted-message{font-style:italic;color:#aab5c7;opacity:.8}.message-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}
 
 .typing-indicator{padding:0 22px 8px;color:#aebdff;font-size:11px;font-style:italic;min-height:18px}
+
+.load-older{align-self:center;border:1px solid #40577b;background:#182642;color:#cbd7ff;padding:8px 14px;border-radius:10px;font-size:12px;font-weight:700}.load-older:disabled{opacity:.6}
