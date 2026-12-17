@@ -6,21 +6,28 @@ alter table public.conversations
   add column if not exists is_public boolean not null default false,
   add column if not exists channel_username text;
 
-do $$
+do $
 declare
+  type_attnum smallint;
   check_constraint record;
 begin
+  select attnum into type_attnum
+  from pg_attribute
+  where attrelid = 'public.conversations'::regclass
+    and attname = 'type'
+    and not attisdropped;
+
   for check_constraint in
     select conname
     from pg_constraint
     where conrelid = 'public.conversations'::regclass
       and contype = 'c'
-      and pg_get_constraintdef(oid) ilike '%type%'
+      and type_attnum = any(conkey)
   loop
     execute format('alter table public.conversations drop constraint %I', check_constraint.conname);
   end loop;
 end
-$$;
+$;
 
 alter table public.conversations
   add constraint conversations_type_check
@@ -84,5 +91,17 @@ with check (
     where cp.conversation_id = messages.conversation_id
       and cp.user_id = auth.uid()
       and (c.type <> 'channel' or c.created_by = auth.uid())
+      and (
+        c.type <> 'direct'
+        or not exists (
+          select 1
+          from public.conversation_participants other_member
+          join public.user_blocks b
+            on (b.blocker_id = auth.uid() and b.blocked_id = other_member.user_id)
+            or (b.blocker_id = other_member.user_id and b.blocked_id = auth.uid())
+          where other_member.conversation_id = cp.conversation_id
+            and other_member.user_id <> auth.uid()
+        )
+      )
   )
 );
